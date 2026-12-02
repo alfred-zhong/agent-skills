@@ -1,7 +1,7 @@
 ---
 name: daily-news
 description: |
-  每天生成一份科技简报（AI 圈 + 编程圈），落成 Markdown 和杂志海报风格的 HTML。
+  每天生成一份科技简报（AI 圈 + 编程圈），落成 Markdown 和排版克制的 HTML。
   当用户提到以下场景时触发：
   - 今日科技新闻、AI 日报、今天有什么新闻、看看今天 AI 圈发生了什么
   - 生成今天的简报、补一份昨天没看的新闻
@@ -11,7 +11,7 @@ description: |
 
 # daily-news：每日科技简报
 
-一句话说清：**抓一遍源 → 挑 15–20 条 → 写成一份能 3 分钟扫完的简报**，同时落 `.md` 和杂志海报版 `.html`。
+一句话说清：**抓一遍源 → 挑 15–20 条 → 写成一份能 3 分钟扫完的简报**，同时落 `.md` 和同名 `.html`。
 
 ## 步骤
 
@@ -66,18 +66,30 @@ X 推文当**信号**用：它说明「发生了什么」，主链接尽量落�
 
 ### 4. 渲染 HTML
 
-以 `assets/poster.html` 为**唯一骨架**：复制它，只替换文字与条目，保留全部 CSS、字体引用和结构。
+以 `assets/poster.html` 为**唯一骨架**：复制它，只替换文字与条目，保留结构、CSS 与字体引用。
 
 ```bash
 cp <skill_dir>/assets/poster.html ~/fun/daily-news/YYYY-MM-DD.html
 ```
+
+版式基调是**克制的编辑排版**，不是海报：
+
+- 标题一句话、最多两行，字号不超过 34px；不要堆成三行大字报
+- 不要巨型数字块、三栏大数字、通栏斜体标语这类「炸裂」元素
+- 「本期数字」用一行 4 个小统计（标签 + 数值），数值不超过 20px
+- 不引入 Tailwind CDN 或其他会重置字号的框架，样式只写进骨架里的 `<style>`
 
 不要走 `export-html` 的模板选择流程（那会每天重新选版式），也不要用 kami / deck 等其他版式。用户要换版式时再单独讨论。
 
 ### 5. 交付
 
 - 落盘：`~/fun/daily-news/YYYY-MM-DD.md` 和同名 `.html`
-- 用内置浏览器打开 HTML（`file://` 不被内置浏览器接受，起一个临时 `python3 -m http.server` 再打开，用完关掉）
+- 用**系统默认浏览器**打开 HTML，不用内置浏览器、不起 http 服务：
+
+```bash
+open ~/fun/daily-news/YYYY-MM-DD.html
+```
+
 - 回复里给：必看 3 条的一句话摘要、文件路径、本次耗时、源异常（如果有）
 
 ### 6. 维护源清单
@@ -101,12 +113,12 @@ cp <skill_dir>/assets/poster.html ~/fun/daily-news/YYYY-MM-DD.html
 
 ## 已知坑
 
-- **Tailwind CDN 的 preflight 会重置 `h1/h2/h3` 字号**。所有标题样式必须写成 `body h1 {...}` 这种提权选择器，否则首屏标题会塌成正文大小。
+- **不要引入 Tailwind CDN**：它的 preflight 会重置 `h1/h2/h3` 字号，首屏标题会塌成正文大小。骨架已改成纯 CSS，保持这样。
 - **X 每个账号只有最近 5 条**，且时间戳藏在页面内联 `<script>` 里。抓取时要先取时间戳再剥脚本，否则一条都取不到。
 - **arXiv 官方 API 对这个网络返回 403**，用 `rss.arxiv.org/rss/cs.AI`。默认关闭，噪声太大。
 - **Anthropic 和 Meta AI 博客没有可用 RSS**，靠各自的 X 账号兜底。
 - **机器之心 `/rss` 已 302 到付费页**，中文 AI 源用量子位，工程源用 InfoQ 中文。
-- 内置浏览器不接受 `file://`，本地预览要起 http 服务。
+- **预览用系统浏览器 `open` 直接开文件**，不要再起 `http.server` 或走内置浏览器。
 
 ## 文件
 
@@ -114,7 +126,7 @@ cp <skill_dir>/assets/poster.html ~/fun/daily-news/YYYY-MM-DD.html
 skills/daily-news/
 ├── SKILL.md
 ├── scripts/collect.py     # 零依赖抓取器
-├── assets/poster.html     # 海报版骨架，只改文字
+├── assets/poster.html     # 简报骨架（编辑排版，只改文字）
 └── sources.seed.yaml      # 首次运行时复制成 ~/fun/daily-news/sources.yaml
 ```
 
