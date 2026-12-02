@@ -26,6 +26,7 @@ npx skills remove route-cp
 | Skill | 用途 |
 |---|---|
 | [`route-cp`](skills/route-cp/SKILL.md) | 给轨迹（KML / GPX）按地形标 CP 点并导出带 `<wpt>` 的 GPX |
+| [`daily-news`](skills/daily-news/SKILL.md) | 每日科技简报（AI 圈 + 编程圈），落 Markdown + 杂志海报 HTML |
 | [`export-html`](skills/export-html/SKILL.md) | markdown / 纯文本 → 自包含单文件 HTML |
 | [`orbstack-helper`](skills/orbstack-helper/SKILL.md) | OrbStack Linux 虚拟机（`orb` / `orbctl`）的创建与运维 |
 | [`wolai-mcp-helper`](skills/wolai-mcp-helper/SKILL.md) | wolai MCP 工具的选型与工作流手册 |

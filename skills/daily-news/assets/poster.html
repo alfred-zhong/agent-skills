@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<!--
+  基准骨架 · 不要重新设计版式，只替换文字与条目。
+
+  替换点（从上到下）：
+   1. <title> 与页脚的日期
+   2. 报头：日期行、四条带点关键词
+   3. 大标题 + 导语（导语 2-3 句，说清今天的主线）
+   4. 三列数字（数值 + 一句解释），数字必须是简报里出现过的
+   5. 01 今天必看：3 条，含 fact + why + 来源
+   6. 02/03/04 三组条目：每条约 2-4 句，重要条目带 pull quote
+   7. 05 今日数字、06 源状态
+   8. 页脚日期与生成时间
+
+  硬性要求：
+   - 保留全部 CSS 与字体引用（Instrument Serif + Noto Serif SC）
+   - 中文标题用思源宋体 400，不要加粗到 900
+   - 双栏 .cols 里的条目用 .entry，保持 break-inside:avoid
+   - 任何 h1/h2/h3 的字号修改都写在 body 前缀选择器里（Tailwind preflight 会覆盖裸选择器）
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>科技日报 · 字体A · Instrument Serif</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=IBM+Plex+Serif:ital,wght@0,400;0,500;1,400&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --cream:#f2ede2; --cream-2:#e9e2d3; --ink:#141210; --ink-2:#575047; --red:#8c2b1c;
+  }
+  html{background:var(--cream-2)}
+  body{
+    background-color:var(--cream);
+    background-image:radial-gradient(#d8cfbd 0.7px, transparent 0.7px);
+    background-size:14px 14px;
+    color:var(--ink);
+    font-family:"IBM Plex Serif","Noto Serif SC",Georgia,serif;
+    line-height:1.62;
+  }
+  .page{max-width:1080px;margin:0 auto;padding:40px 48px 90px;background:rgba(242,237,226,.86)}
+  .mono{font-family:"JetBrains Mono",monospace;letter-spacing:.06em}
+  .dateline{font-family:"JetBrains Mono",monospace;font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--ink-2)}
+  .masthead{font-family:"Instrument Serif","Noto Serif SC",serif;font-weight:900;letter-spacing:-.02em;line-height:.92}
+  .headline{font-family:"Instrument Serif","Noto Serif SC",serif;font-weight:900;font-size:clamp(38px,5.6vw,68px);line-height:1.06;letter-spacing:-.015em}
+  .headline em{font-style:italic;font-weight:700}
+  .strike{text-decoration:line-through;text-decoration-thickness:3px;color:var(--ink-2)}
+  .subhead{font-size:17px;line-height:1.55;color:var(--ink-2)}
+  .sec-no{font-family:"Playfair Display",serif;font-weight:900;font-size:52px;line-height:.8;color:var(--red)}
+  .sec-title{font-family:"Instrument Serif","Noto Serif SC",serif;font-weight:700;font-size:24px;line-height:1.15}
+  .cols{column-count:2;column-gap:44px;column-rule:1px solid #d8cfbd}
+  @media (max-width:760px){.cols{column-count:1}.page{padding:28px 20px 70px}}
+  .entry{break-inside:avoid;margin-bottom:26px}
+  .entry h4{font-weight:600;font-size:16.5px;line-height:1.4;margin-bottom:5px}
+  .entry p{font-size:15px;line-height:1.62}
+  .why{margin-top:6px;font-size:14px;font-style:italic;color:var(--red);border-left:2px solid var(--red);padding-left:10px}
+  .pull{break-inside:avoid;margin:26px 0;padding:18px 20px;border-top:2px solid var(--ink);border-bottom:1px solid var(--ink)}
+  .pull p{font-size:20px;line-height:1.35;font-family:"Instrument Serif","Noto Serif SC",serif;font-weight:500;font-style:italic}
+  .src{font-family:"JetBrains Mono",monospace;font-size:10.5px;color:var(--ink-2);letter-spacing:.03em}
+  .orn{color:var(--red);letter-spacing:.5em}
+  .num-big{font-family:"Playfair Display",serif;font-weight:900;font-size:62px;line-height:.9}
+
+  /* variant A */
+  .masthead,.headline,.sec-title,.pull p{font-weight:400!important;letter-spacing:-.01em}.headline em{font-style:italic}body h1{font-weight:400}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- dateline -->
+  <div class="flex items-center justify-between border-b border-black pb-2">
+    <div class="dateline">The Daily Signal · Technology Edition</div>
+    <div class="dateline">Vol. 01 · No. 001</div>
+  </div>
+
+  <!-- masthead -->
+  <div class="flex items-end justify-between mt-5">
+    <div class="masthead text-[54px] md:text-[76px]">科技日报</div>
+    <div class="text-right">
+      <div class="dateline">2026 年 12 月 2 日 · 星期三</div>
+      <div class="dateline mt-1">18 条 · 6 源 · 窗口至 11:00</div>
+    </div>
+  </div>
+
+  <div class="border-y-2 border-black mt-4 py-2 flex flex-wrap gap-x-6 gap-y-1 dateline">
+    <span>Amazon Ergo 开源</span><span>·</span><span>GPT-6.2 Cyber</span><span>·</span>
+    <span>CellGemma</span><span>·</span><span>Ty 1.0</span><span>·</span><span>Advent of Code</span>
+  </div>
+
+  <!-- headline -->
+  <header class="mt-9">
+    <h1 class="headline">亚马逊把模型价格，<br>砍到<span class="strike">行业均价</span>的<em>十分之一</em></h1>
+    <p class="subhead mt-5 max-w-[62ch]">今天三家头部实验室同时出手：亚马逊用开放权重打价格，OpenAI 用云额度卖安全，DeepMind 把开源模型推进湿实验室。三种打法，指向同一个方向——模型开始按场景而不是按参数竞争。</p>
+  </header>
+
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mt-8 border-t border-black pt-5">
+    <div>
+      <div class="dateline">01 / 价格</div>
+      <div class="num-big mt-1">$1<span class="text-[16px] font-sans">/M</span></div>
+      <p class="text-sm mt-1">Amazon Ergo 在 Bedrock 上的输入价格，输出 $3/M，权重免费可商用。</p>
+    </div>
+    <div>
+      <div class="dateline">02 / 安全</div>
+      <div class="num-big mt-1">$25<span class="text-[16px] font-sans">M</span></div>
+      <p class="text-sm mt-1">OpenAI 为 GPT-6.2 Cyber 配套的 AWS credits 上限，投向关键基础设施安全。</p>
+    </div>
+    <div>
+      <div class="dateline">03 / 科学</div>
+      <div class="num-big mt-1">数千</div>
+      <p class="text-sm mt-1">CellGemma 可在进湿实验室前虚拟筛选的疗法数量。</p>
+    </div>
+  </div>
+
+  <!-- 01 -->
+  <section class="mt-12">
+    <div class="flex items-baseline gap-4 border-b border-black pb-2">
+      <div class="sec-no">01</div>
+      <h2 class="sec-title">今天必看</h2>
+    </div>
+    <div class="cols mt-6">
+
+      <div class="entry">
+        <h4>亚马逊发布开放权重模型 Amazon Ergo</h4>
+        <p>专攻写代码与 Agent 工作流的推理模型，权重同步上 Hugging Face，Bedrock 每百万 token 输入 1 美元、输出 3 美元，权重免费可商用。Hacker News 首页 1065 分，今天讨论度最高。</p>
+        <p class="why">开放权重阵营第一次在「编程 + Agent」这个最贵的场景上，把价格打到闭源模型的十分之一量级。</p>
+        <div class="src mt-2">aboutamazon.com · HN 1065</div>
+      </div>
+
+      <div class="entry">
+        <h4>OpenAI 发布 GPT-6.2 Cyber，扩大与 AWS 的合作</h4>
+        <p>新模型主打网络安全能力与更高的 token 效率，配套投入最高 2500 万美元 AWS credits，用于关键基础设施的网络安全用例；同期在 re:Invent 宣布扩大与 AWS 的合作。</p>
+        <p class="why">模型能力之外，这是 OpenAI 第一次把「云厂商额度」当成安全产品的分发手段。</p>
+        <div class="src mt-2">openai.com/news · @OpenAI 2h</div>
+      </div>
+
+      <div class="entry">
+        <h4>DeepMind 开源 CellGemma</h4>
+        <p>基于 Gemma 4 构建的开放模型，预测人类细胞对药物的反应，可在进入湿实验室之前虚拟筛选数千种疗法。</p>
+        <p class="why">「开源小模型 + 垂直科学场景」的又一个落地样本，成本远低于从头训练。</p>
+        <div class="src mt-2">deepmind.google/blog · @GoogleDeepMind 10h</div>
+      </div>
+
+      <div class="pull">
+        <p>“模型开始按场景竞争，而不是按参数竞争。”</p>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 02 -->
+  <section class="mt-12">
+    <div class="flex items-baseline gap-4 border-b border-black pb-2">
+      <div class="sec-no">02</div>
+      <h2 class="sec-title">模型与产品发布</h2>
+    </div>
+    <div class="cols mt-6">
+
+      <div class="entry">
+        <h4>GPT-6 家族的蛋白设计能力</h4>
+        <p>OpenAI 公布新预印本，含湿实验室验证。模型用推理与代码直接设计新的蛋白形状和序列，不调用专门的生物模型生成器。</p>
+      </div>
+
+      <div class="entry">
+        <h4>Gemini 4 Neon 与 Antigravity 配额重置</h4>
+        <p>Google 重置所有用户的 AGY 配额，Gemini 3.8 Flash 与 Argon 退出 AGY，容量集中到 Neon。</p>
+      </div>
+
+      <div class="entry">
+        <h4>Antigravity 第三方调用规则明确</h4>
+        <p>允许套壳 AGY harness 做第三方 UI，但不得绕过 AGY harness 或 Antigravity runtime。</p>
+      </div>
+
+      <div class="entry">
+        <h4>即梦 Seed Audio 1.5</h4>
+        <p>号称首个 Agent Native 音频模型，单次可接收一万多字提示词，一次输出包含音效、音乐、多人音色的复杂编排，与传统 TTS 不是同一类东西。</p>
+      </div>
+
+      <div class="entry">
+        <h4>OpenAI 提出两条治理原则</h4>
+        <p>人类必须掌握未来的控制权；AI 应当扩展而非削弱人的能动性。</p>
+      </div>
+
+      <div class="entry">
+        <h4>Gemini 4 系列的能力演示</h4>
+        <p>Neon 在 1980 年代街机里用代码搭了一台鲁布·戈德堡机械；Hydrogen 把实时闪电数据做成可交互的 3D 地球。</p>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 03 -->
+  <section class="mt-12">
+    <div class="flex items-baseline gap-4 border-b border-black pb-2">
+      <div class="sec-no">03</div>
+      <h2 class="sec-title">工具与工程</h2>
+    </div>
+    <div class="cols mt-6">
+
+      <div class="entry">
+        <h4>Ty 1.0 发布</h4>
+        <p>Astral 出品的 Python 类型检查器与语言服务器进入 1.0，Rust 实现，Hacker News 469 分。</p>
+        <div class="src mt-2">astral.sh</div>
+      </div>
+
+      <div class="entry">
+        <h4>Claude Code 默认自动压缩上限提到 400k</h4>
+        <p>多数 1M 上下文模型默认生效，执行 <span class="mono text-[13px]">/autocompact 1m</span> 可保留完整窗口。</p>
+      </div>
+
+      <div class="entry">
+        <h4>CLI-Anything（HKUDS）</h4>
+        <p>主张「让所有软件 Agent-Native」，配套 CLI-Hub，今天 GitHub Trending 前列。</p>
+      </div>
+
+      <div class="entry">
+        <h4>minimind</h4>
+        <p>两小时从零训练一个 64M 参数的小模型，教学向项目，持续在 Trending 上。</p>
+      </div>
+
+      <div class="entry">
+        <h4>ATProto 私有数据协议进入公测</h4>
+        <p>Spaces 的 public beta 上线，给去中心化社交补上「私有数据」这一块。</p>
+        <div class="src mt-2">atproto.com</div>
+      </div>
+
+      <div class="entry">
+        <h4>Datasette 支持大 CSV 导入</h4>
+        <p>Simon Willison 用「每天一个功能视频」的 advent calendar 介绍今年改进，第一天是刚发布的大文件导入。</p>
+      </div>
+
+      <div class="pull">
+        <p>“代码驱动的 AI 插图，比专用图像模型更实用。”</p>
+      </div>
+
+      <div class="entry">
+        <p>Simon Willison 认为 Anthropic 的文本模型通过写代码做设计，已经补上了没有图像模型的产品缺口。</p>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 04 -->
+  <section class="mt-12">
+    <div class="flex items-baseline gap-4 border-b border-black pb-2">
+      <div class="sec-no">04</div>
+      <h2 class="sec-title">社区与观点</h2>
+    </div>
+    <div class="cols mt-6">
+
+      <div class="entry">
+        <h4>Advent of Code 2026 开始</h4>
+        <p>一年一度的编程挑战赛开赛，HN 399 分。</p>
+      </div>
+
+      <div class="entry">
+        <h4>「Cryptopocalypse」</h4>
+        <p>argmin 的博客文章在 HN 拿到 502 分，讨论密码学在量子计算与 AI 双重压力下的处境。</p>
+      </div>
+
+      <div class="entry">
+        <h4>关于「漏洞恐惧营销」的反思</h4>
+        <p>一篇批评安全厂商贩卖 FUD 的文章进入 HN 首页。</p>
+      </div>
+
+      <div class="entry">
+        <h4>工业聚：LLM 的错误分布和人类不一样</h4>
+        <p>简单任务未必更准，把完整、复杂的大任务整体交给它反而更可靠。这条被宝玉转发后传播很广。</p>
+      </div>
+
+      <div class="entry">
+        <h4>一个被 AI 渐进替代的老员工</h4>
+        <p>@dotey 转发的一条推文引发讨论——每次自动化掉一部分工作，员工都热情配合下一步，直到最后一项工作也交给 AI。</p>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 05 -->
+  <section class="mt-12">
+    <div class="flex items-baseline gap-4 border-b border-black pb-2">
+      <div class="sec-no">05</div>
+      <h2 class="sec-title">今日数字</h2>
+    </div>
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-6 mt-6">
+      <div><div class="num-big">18</div><div class="dateline mt-2">条新闻</div></div>
+      <div><div class="num-big">6</div><div class="dateline mt-2">个源</div></div>
+      <div><div class="num-big">2</div><div class="dateline mt-2">个开源模型</div></div>
+      <div><div class="num-big">13h</div><div class="dateline mt-2">最长抓取间隔</div></div>
+    </div>
+  </section>
+
+  <!-- 06 -->
+  <section class="mt-12">
+    <div class="flex items-baseline gap-4 border-b border-black pb-2">
+      <div class="sec-no">06</div>
+      <h2 class="sec-title">源状态</h2>
+    </div>
+    <div class="mt-5 text-[15px]">
+      <p>Hacker News / GitHub Trending / Lobsters 正常；OpenAI / DeepMind / 机器之心 RSS 正常；Anthropic 与 Meta AI 博客无 RSS，改由 X 兜底；arXiv 官方 API 返回 403，已改用 <span class="mono text-[13px]">rss.arxiv.org</span>；X 白名单 26 个账号 26/26 抓到，其中 14 个今日有更新。</p>
+    </div>
+  </section>
+
+  <div class="mt-14 pt-6 border-t border-black flex items-end justify-between">
+    <div>
+      <div class="orn">✦ ✦ ✦</div>
+      <div class="src mt-3">DAILY SIGNAL · 由 daily-news 技能生成 · 2026-12-02 11:00 Asia/Shanghai</div>
+    </div>
+    <div class="src text-right">Playfair Display · IBM Plex Serif<br>Magazine Poster · Instrument Serif</div>
+  </div>
+
+</div>
+</body>
+</html>

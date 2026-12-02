@@ -1,0 +1,216 @@
+# daily-news 数据源清单
+#
+# 这个文件是人可读的配置，`scripts/collect.py` 只读不写。
+# 抓取健康状态记在 source-state.json，由脚本自动维护。
+#
+# 字段说明：
+#   id      唯一标识，改名会影响去重
+#   type    rss | hn | github-trending | x
+#   url     rss 用
+#   handle  x 用（不带 @）
+#   tier    core 每天必抓 / observe 有料才提
+#   tags    ai | coding | cn | vendor | community | paper
+#   weight  排序权重，官方源高、社区源低
+#   enabled 关掉但仍保留条目，方便回滚
+
+sources:
+  - id: openai-blog
+    type: rss
+    url: https://openai.com/news/rss.xml
+    tier: core
+    tags: [ai, vendor]
+    weight: 10
+
+  - id: deepmind-blog
+    type: rss
+    url: https://deepmind.google/blog/rss.xml
+    tier: core
+    tags: [ai, vendor]
+    weight: 9
+
+  - id: qbitai
+    type: rss
+    url: https://www.qbitai.com/feed
+    tier: core
+    tags: [ai, cn]
+    weight: 6
+
+  - id: infoq-cn
+    type: rss
+    url: https://www.infoq.cn/feed
+    tier: core
+    tags: [coding, cn]
+    weight: 5
+
+  - id: lobsters
+    type: rss
+    url: https://lobste.rs/rss
+    tier: core
+    tags: [coding, community]
+    weight: 5
+
+  # arXiv 每天几十上百条，噪声大，默认关闭。想追踪论文时改成 true。
+  - id: arxiv-cs-ai
+    type: rss
+    url: https://rss.arxiv.org/rss/cs.AI
+    tier: observe
+    tags: [ai, paper]
+    weight: 3
+    enabled: false
+
+  - id: hacker-news
+    type: hn
+    tier: core
+    tags: [coding, community, ai]
+    weight: 7
+
+  - id: github-trending
+    type: github-trending
+    tier: core
+    tags: [coding, community]
+    weight: 5
+
+accounts:
+  # 厂商官方
+  - handle: OpenAI
+    tier: core
+    tags: [ai, vendor]
+    weight: 10
+  - handle: OpenAIDevs
+    tier: core
+    tags: [ai, vendor]
+    weight: 8
+  - handle: AnthropicAI
+    tier: core
+    tags: [ai, vendor]
+    weight: 10
+  - handle: GoogleDeepMind
+    tier: core
+    tags: [ai, vendor]
+    weight: 9
+  - handle: GoogleAI
+    tier: core
+    tags: [ai, vendor]
+    weight: 8
+  - handle: GoogleResearch
+    tier: core
+    tags: [ai, vendor]
+    weight: 7
+  - handle: AIatMeta
+    tier: core
+    tags: [ai, vendor]
+    weight: 8
+  - handle: MistralAI
+    tier: core
+    tags: [ai, vendor]
+    weight: 7
+  - handle: deepseek_ai
+    tier: core
+    tags: [ai, vendor, cn]
+    weight: 9
+  - handle: Alibaba_Qwen
+    tier: core
+    tags: [ai, vendor, cn]
+    weight: 8
+  - handle: Kimi_Moonshot
+    tier: core
+    tags: [ai, vendor, cn]
+    weight: 8
+  - handle: MiniMax_AI
+    tier: core
+    tags: [ai, vendor, cn]
+    weight: 7
+  - handle: StepFun_ai
+    tier: core
+    tags: [ai, vendor, cn]
+    weight: 6
+  - handle: nvidia
+    tier: core
+    tags: [ai, vendor]
+    weight: 6
+
+  # 个人 / 研究者
+  - handle: sama
+    tier: core
+    tags: [ai]
+    weight: 8
+  - handle: gdb
+    tier: core
+    tags: [ai]
+    weight: 7
+  - handle: demishassabis
+    tier: core
+    tags: [ai]
+    weight: 7
+  - handle: karpathy
+    tier: core
+    tags: [ai, coding]
+    weight: 7
+  - handle: simonw
+    tier: core
+    tags: [ai, coding]
+    weight: 7
+  - handle: swyx
+    tier: core
+    tags: [ai]
+    weight: 6
+  - handle: _akhaliq
+    tier: core
+    tags: [ai, paper]
+    weight: 6
+  - handle: osanseviero
+    tier: core
+    tags: [ai]
+    weight: 5
+
+  # 中文圈
+  - handle: dotey
+    tier: core
+    tags: [ai, cn]
+    weight: 7
+  - handle: op7418
+    tier: core
+    tags: [ai, cn]
+    weight: 7
+  - handle: karminski3
+    tier: core
+    tags: [ai, cn]
+    weight: 6
+  - handle: vista8
+    tier: core
+    tags: [ai, cn]
+    weight: 5
+
+  # 观察位：有料才提，不必每天出现在简报里
+  - handle: teortaxesTex
+    tier: observe
+    tags: [ai, cn]
+    weight: 5
+  - handle: _jasonwei
+    tier: observe
+    tags: [ai]
+    weight: 5
+  - handle: testingcatalog
+    tier: observe
+    tags: [ai]
+    weight: 5
+  - handle: TheTuringPost
+    tier: observe
+    tags: [ai]
+    weight: 4
+  - handle: rowancheung
+    tier: observe
+    tags: [ai]
+    weight: 4
+  - handle: huggingface
+    tier: observe
+    tags: [ai, coding]
+    weight: 4
+  - handle: ylecun
+    tier: observe
+    tags: [ai]
+    weight: 4
+  - handle: DrJimFan
+    tier: observe
+    tags: [ai]
+    weight: 4
