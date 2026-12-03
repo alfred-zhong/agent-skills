@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from xml.etree import ElementTree as ET
 
 HOME = Path(os.environ.get("DAILY_NEWS_HOME", "~/fun/daily-news")).expanduser()
@@ -136,6 +137,26 @@ def clean_html(s, limit=600):
     s = htmllib.unescape(s).replace("\u00a0", " ")
     s = re.sub(r"\s+", " ", s).strip()
     return s[:limit]
+
+
+TRACKING = re.compile(
+    r"^(utm_[a-z_]+|fbclid|gclid|yclid|msclkid|spm|scm|ncid|cmpid|mkt_tok|trk|"
+    r"ref_src|ref_url|share_source|igshid|_hsenc|_hsmi|mc_cid|mc_eid)$"
+)
+
+
+def clean_url(url):
+    """剥掉追踪参数，保留 ?id= 这类业务参数。"""
+    if not url:
+        return url
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if not parts.query:
+        return url
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not TRACKING.match(k)]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
 
 
 def to_iso(value):
@@ -333,9 +354,11 @@ def main():
             src, kind = futures[fut]
             res = fut.result()
             name = src.get("id") or src.get("handle")
+            label = src.get("name") or (f"@{src['handle']}" if src.get("handle") else name)
             kept = [i for i in res["items"] if within(i, since)]
             for i in kept:
-                i.update({"source": name, "kind": kind, "tier": src["tier"],
+                i["url"] = clean_url(i["url"])
+                i.update({"source": name, "source_name": label, "kind": kind, "tier": src["tier"],
                           "tags": src["tags"], "weight": src["weight"]})
             items.extend(kept)
             results.append({

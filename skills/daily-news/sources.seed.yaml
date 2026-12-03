@@ -5,9 +5,10 @@
 #
 # 字段说明：
 #   id      唯一标识，改名会影响去重
+#   name    简报里显示的名字，链接文本用它
 #   type    rss | hn | github-trending | x
 #   url     rss 用
-#   handle  x 用（不带 @）
+#   handle  x 用（不带 @）；不写 name 时显示成 @handle
 #   tier    core 每天必抓 / observe 有料才提
 #   tags    ai | coding | cn | vendor | community | paper
 #   weight  排序权重，官方源高、社区源低
@@ -15,6 +16,7 @@
 
 sources:
   - id: openai-blog
+    name: OpenAI
     type: rss
     url: https://openai.com/news/rss.xml
     tier: core
@@ -22,6 +24,7 @@ sources:
     weight: 10
 
   - id: deepmind-blog
+    name: Google DeepMind
     type: rss
     url: https://deepmind.google/blog/rss.xml
     tier: core
@@ -29,6 +32,7 @@ sources:
     weight: 9
 
   - id: qbitai
+    name: 量子位
     type: rss
     url: https://www.qbitai.com/feed
     tier: core
@@ -36,6 +40,7 @@ sources:
     weight: 6
 
   - id: infoq-cn
+    name: InfoQ 中文
     type: rss
     url: https://www.infoq.cn/feed
     tier: core
@@ -43,6 +48,7 @@ sources:
     weight: 5
 
   - id: lobsters
+    name: Lobsters
     type: rss
     url: https://lobste.rs/rss
     tier: core
@@ -51,6 +57,7 @@ sources:
 
   # arXiv 每天几十上百条，噪声大，默认关闭。想追踪论文时改成 true。
   - id: arxiv-cs-ai
+    name: arXiv
     type: rss
     url: https://rss.arxiv.org/rss/cs.AI
     tier: observe
@@ -59,12 +66,14 @@ sources:
     enabled: false
 
   - id: hacker-news
+    name: Hacker News
     type: hn
     tier: core
     tags: [coding, community, ai]
     weight: 7
 
   - id: github-trending
+    name: GitHub Trending
     type: github-trending
     tier: core
     tags: [coding, community]
