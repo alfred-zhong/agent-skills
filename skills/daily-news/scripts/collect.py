@@ -373,12 +373,21 @@ def main():
     for it in items:
         key = re.sub(r"\W+", "", it["title"].lower())[:40]
         if key and key in seen:
-            seen[key]["corroborates"].append(it["source"])
+            seen[key]["corroborates"].append({
+                "source": it["source"],
+                "source_name": it["source_name"],
+                "url": it["url"],
+                "discussion": it.get("hn_url"),
+                "weight": it["weight"],
+            })
             continue
         it["corroborates"] = []
         if key:
             seen[key] = it
         merged.append(it)
+
+    for it in merged:
+        it["corroborates"].sort(key=lambda c: -c.get("weight", 0))
 
     results.sort(key=lambda r: (not r["ok"], -r["fetched"], r["source"]))
     state = update_state(results)
