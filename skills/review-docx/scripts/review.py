@@ -37,7 +37,6 @@ def find_kimi_word(explicit=None):
     if env:
         cands.append(Path(env).expanduser())
     cands.append(Path.home() / ".kimi-code/plugins/managed/kimi-word/skills/kimi-word")
-    cands.append(Path("/Users/alfred/.kimi-code/plugins/managed/kimi-word/skills/kimi-word"))
     for c in cands:
         if (c / "scripts/verify/prep.py").is_file():
             return c.resolve()
@@ -120,6 +119,31 @@ def heading_level(p, styles):
     return None
 
 
+def drawing_alt(el):
+    for ch in el.iter():
+        local = ch.tag.rsplit("}", 1)[-1]
+        if local in ("docPr", "cNvPr"):
+            for attr in ("descr", "title"):
+                val = (ch.get(attr) or "").strip()
+                if val:
+                    return val
+            break
+    return ""
+
+
+def list_level(p):
+    ppr = p.find(w("pPr"))
+    if ppr is None:
+        return None
+    numpr = ppr.find(w("numPr"))
+    if numpr is None:
+        return None
+    ilvl = numpr.find(w("ilvl"))
+    if ilvl is not None and ilvl.get(w("val"), "0").isdigit():
+        return int(ilvl.get(w("val")))
+    return 0
+
+
 def para_text(p):
     parts = []
     images = 0
@@ -137,7 +161,8 @@ def para_text(p):
                 parts.append("\n")
             elif t in (w("drawing"), w("pict")):
                 images += 1
-                parts.append("[图片]")
+                alt = drawing_alt(ch)
+                parts.append(f"[图片：{alt}]" if alt else "[图片]")
             elif t == w("footnoteReference"):
                 fid = ch.get(w("id")) or ""
                 footnote_ids.append(fid)
@@ -271,6 +296,7 @@ def extract_source(unpacked, doc_path, review_docx):
                 "paraId": para_id(p),
                 "kind": kind,
                 "level": level,
+                "list_level": None if kind == "heading" else list_level(p),
                 "text": text,
                 "section": section,
                 "images": images,
@@ -281,12 +307,14 @@ def extract_source(unpacked, doc_path, review_docx):
 
     def add_table(tbl):
         rows = []
+        img_total = 0
         for tr in tbl.findall(w("tr")):
             row = []
             for tc in tr.findall(w("tc")):
                 paras = []
                 for p in tc.findall(w("p")):
-                    text, _, _ = para_text(p)
+                    text, imgs, _ = para_text(p)
+                    img_total += imgs
                     paras.append({"text": text, "paraId": para_id(p)})
                 row.append(
                     {
@@ -311,10 +339,11 @@ def extract_source(unpacked, doc_path, review_docx):
                 "paraId": None,
                 "kind": "table",
                 "level": None,
+                "list_level": None,
                 "text": "\n".join(md_lines),
                 "section": [t for _, t in stack],
                 "cells": rows,
-                "images": 0,
+                "images": img_total,
                 "footnotes": [],
                 "existing_comments": [],
             }
@@ -369,6 +398,9 @@ def cmd_init(args):
             review_dir.name + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
         )
         review_dir.rename(backup)
+        if review_docx.exists():
+            shutil.move(str(review_docx), str(backup / review_docx.name))
+            print(f"旧审阅副本已移入备份: {backup / review_docx.name}")
         print(f"旧审阅目录已备份: {backup}")
 
     review_dir.mkdir(parents=True)
@@ -427,6 +459,23 @@ def find_block(blocks, bid):
     sys.exit(f"blocks.json 里没有块 {bid}")
 
 
+def load_context(args):
+    review_dir = resolve_review_dir(args.review_dir)
+    source = load_json(review_dir / "source.json")
+    blocks = load_blocks(review_dir)
+    units = {u["n"]: u for u in source["units"]}
+    block = find_block(blocks, args.block)
+    return review_dir, source, blocks, units, block
+
+
+def update_state(review_dir, phase=None):
+    state = load_json(review_dir / "state.json")
+    if phase:
+        state["phase"] = phase
+    state["updated_at"] = now()
+    save_json(review_dir / "state.json", state)
+
+
 def unit_paragraphs(unit):
     if unit["kind"] == "table":
         out = []
@@ -442,11 +491,7 @@ def unit_paragraphs(unit):
 
 
 def cmd_render(args):
-    review_dir = resolve_review_dir(args.review_dir)
-    source = load_json(review_dir / "source.json")
-    blocks = load_blocks(review_dir)
-    units = {u["n"]: u for u in source["units"]}
-    block = find_block(blocks, args.block)
+    review_dir, source, blocks, units, block = load_context(args)
     bid = block["id"]
     lines = [f"### {bid} · {block.get('title', '')}".rstrip(" ·"), ""]
     lines.append(f"原文位置：{block.get('source_location', '')}")
@@ -461,7 +506,9 @@ def cmd_render(args):
             lines.append("")
             lines.append(unit["text"])
         else:
-            lines.append(f"**[{label}]** {unit['text']}")
+            level = unit.get("list_level")
+            prefix = "  " * level + "- " if level is not None else ""
+            lines.append(f"**[{label}]** {prefix}{unit['text']}")
         for fn in unit.get("footnotes", []):
             lines.append(f"（脚注 {fn['id']}：{fn['text']}）")
         for c in unit.get("existing_comments", []):
@@ -473,18 +520,28 @@ def cmd_render(args):
         for d in dups:
             unit = units.get(d.get("ref"))
             snippet = ""
+            where = ""
             if unit:
                 snippet = unit["text"].replace("\n", " ")[:40]
+                where = " > ".join(unit.get("section", []))
             note = d.get("note") or ""
-            lines.append(f"- [原 {d.get('ref')}] {snippet} → {note}")
+            loc = f"（原文：{where}）" if where else ""
+            lines.append(f"- [原 {d.get('ref')}] {snippet} → {note}{loc}")
+            for c in (unit or {}).get("existing_comments", []):
+                lines.append(f"> 原文已有批注（{c['author'] or '匿名'}）：{c['text']}")
         lines.append("")
     sugs = [s for s in blocks.get("suggestions", []) if s.get("block") == bid]
     if sugs:
+        ref_to_label = {ref: i for i, ref in enumerate(block.get("unit_refs", []), 1)}
         lines.append("**💡 建议**")
         for s in sugs:
             status = s.get("status", "pending")
             suffix = "" if status == "pending" else f"（{status}）"
-            lines.append(f"- {s['id']} [{s.get('category', '')}]：{s.get('text', '')}{suffix}")
+            label = ref_to_label.get(s.get("ref"))
+            where = f"（第 {label} 段）" if label else ""
+            lines.append(
+                f"- {s['id']} [{s.get('category', '')}]{where}：{s.get('text', '')}{suffix}"
+            )
         lines.append("")
     terms = block.get("terms", [])
     if terms:
@@ -497,14 +554,50 @@ def cmd_render(args):
     return 0
 
 
+def run_comment(kimi, review_docx, text, anchor, pid, author, initials, dry_run):
+    cmd = [
+        sys.executable,
+        str(kimi / "scripts/verify/comment.py"),
+        str(review_docx),
+        text,
+        "--anchor",
+        anchor,
+        "--at",
+        f"#{pid}",
+        "--author",
+        author,
+        "--initials",
+        initials,
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
 def cmd_annotate(args):
-    review_dir = resolve_review_dir(args.review_dir)
+    review_dir, source, blocks, units, block = load_context(args)
     kimi = find_kimi_word(args.kimi_word)
-    source = load_json(review_dir / "source.json")
-    blocks = load_blocks(review_dir)
-    units = {u["n"]: u for u in source["units"]}
-    block = find_block(blocks, args.block)
     bid = block["id"]
+
+    suggestion = None
+    if args.suggestion:
+        for s in blocks.get("suggestions", []):
+            if s.get("id") == args.suggestion:
+                suggestion = s
+                break
+        if suggestion is None:
+            sys.exit(f"blocks.json 里没有建议 {args.suggestion}")
+        if suggestion.get("block") != bid:
+            sys.exit(f"建议 {args.suggestion} 属于块 {suggestion.get('block')}，不是 {bid}")
+        if suggestion.get("status", "pending") == "adopted" and not args.dry_run:
+            sys.exit(f"建议 {args.suggestion} 已经采纳过")
+    text = args.text or (suggestion or {}).get("text")
+    anchor = args.anchor or (suggestion or {}).get("anchor")
+    if not text:
+        sys.exit("缺少批注文案：传 --text，或 --suggestion 指向带 text 的建议")
+    if not anchor:
+        sys.exit("缺少原文锚点：传 --anchor，或 --suggestion 指向带 anchor 的建议")
+
     if args.para is not None and args.ref is not None:
         sys.exit("--para 与 --ref 二选一")
     if args.para is not None:
@@ -514,7 +607,7 @@ def cmd_annotate(args):
     elif args.ref is not None:
         ref = args.ref
     else:
-        sys.exit("需要 --para（块内段落序号）或 --ref（源单元编号 n）")
+        sys.exit("需要 --para（块内段落序号）或 --ref（源单元编号 n）；表格也用 --para 指向表格段")
     unit = units.get(ref)
     if unit is None:
         sys.exit(f"源单元 ref={ref} 不存在")
@@ -534,7 +627,7 @@ def cmd_annotate(args):
         except IndexError:
             sys.exit(f"表格没有单元格 {args.cell}")
         paras = [p for p in cell.get("paragraphs", []) if p.get("paraId")]
-        hit = [p for p in paras if args.anchor in p["text"]]
+        hit = [p for p in paras if anchor in p["text"]]
         pick = (hit or paras or [None])[0]
         if not pick:
             sys.exit(f"单元格 {args.cell} 里没有带 paraId 的段落")
@@ -542,13 +635,13 @@ def cmd_annotate(args):
     else:
         pid = unit.get("paraId")
         if not pid:
-            sys.exit("表格单元请用 --cell 或 --para-id 指定批注落点")
+            sys.exit("表格单元请用 --para 指向表格段并加 --cell 行,列（或 --para-id）指定批注落点")
 
     paras = unit_paragraphs(unit)
     candidates = [p["text"] for p in paras if p["paraId"] == pid] or [unit["text"]]
-    if not any(args.anchor in t for t in candidates):
+    if not any(anchor in t for t in candidates):
         sys.exit(
-            f"锚点文字在段落 #{pid} 里找不到: {args.anchor!r}\n段落原文: {candidates[0][:200]!r}"
+            f"锚点文字在段落 #{pid} 里找不到: {anchor!r}\n段落原文: {candidates[0][:200]!r}"
         )
 
     review_docx = Path(source["review_docx"])
@@ -556,64 +649,51 @@ def cmd_annotate(args):
         sys.exit(f"审阅副本不存在: {review_docx}")
     author = args.author or os.environ.get("REVIEW_AUTHOR") or getpass.getuser()
     initials = args.initials or (author[:1].upper() if author else "R")
-    cmd = [
-        sys.executable,
-        str(kimi / "scripts/verify/comment.py"),
-        str(review_docx),
-        args.text,
-        "--anchor",
-        args.anchor,
-        "--at",
-        f"#{pid}",
-        "--author",
-        author,
-        "--initials",
-        initials,
-    ]
-    if args.dry_run:
-        cmd.append("--dry-run")
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    p = run_comment(kimi, review_docx, text, anchor, pid, author, initials, args.dry_run)
+    used_anchor = anchor
     out = (p.stdout + p.stderr).strip()
+    if (
+        p.returncode != 0
+        and "matches multiple spots" in out
+        and candidates[0] != anchor
+    ):
+        retry_anchor = candidates[0]
+        p = run_comment(
+            kimi, review_docx, text, retry_anchor, pid, author, initials, args.dry_run
+        )
+        if p.returncode == 0:
+            used_anchor = retry_anchor
+            print(f"锚点 {anchor!r} 在段落内不唯一，已回退到整段")
+        out = (p.stdout + p.stderr).strip()
     print(out)
     if p.returncode != 0:
         return 1
     if args.dry_run:
         return 0
     m = re.search(r"comment (c\d+) added", p.stdout)
-    cref = m.group(1) if m else ""
+    word_comment_id = m.group(1) if m else ""
     ledger = load_json(review_dir / "comments.json")
-    cid = f"C{len(ledger.get('comments', [])) + 1}"
+    ledger_id = f"C{len(ledger.get('comments', [])) + 1}"
     ledger.setdefault("comments", []).append(
         {
-            "id": cid,
-            "comment_ref": cref,
+            "id": ledger_id,
+            "comment_ref": word_comment_id,
             "block": bid,
             "ref": ref,
             "para_id": pid,
-            "anchor": args.anchor,
-            "text": args.text,
+            "anchor": used_anchor,
+            "text": text,
             "author": author,
             "suggestion": args.suggestion or "",
             "created_at": now(),
         }
     )
     save_json(review_dir / "comments.json", ledger)
-    if args.suggestion:
-        found = False
-        for s in blocks.get("suggestions", []):
-            if s.get("id") == args.suggestion:
-                s["status"] = "adopted"
-                found = True
-                break
-        if not found:
-            print(f"⚠ 没找到建议 {args.suggestion}，未更新采纳状态")
-        else:
-            save_json(review_dir / "blocks.json", blocks)
-    state = load_json(review_dir / "state.json")
-    state["phase"] = "reviewing"
-    state["updated_at"] = now()
-    save_json(review_dir / "state.json", state)
-    print(f"{cid} 已写入批注并记录（comment {cref or '?'}）")
+    if suggestion:
+        suggestion["status"] = "adopted"
+        save_json(review_dir / "blocks.json", blocks)
+    update_state(review_dir, "reviewing")
+    print(f"{ledger_id} 已写入批注并记录（comment {word_comment_id or '?'}）")
     return 0
 
 
@@ -627,11 +707,8 @@ def cmd_set(args):
             if s.get("block") == block["id"] and s.get("status", "pending") == "pending":
                 s["status"] = "dismissed"
     save_json(review_dir / "blocks.json", blocks)
-    state = load_json(review_dir / "state.json")
     remaining = [b["id"] for b in blocks["blocks"] if b.get("status", "pending") == "pending"]
-    state["phase"] = "completed" if not remaining else "reviewing"
-    state["updated_at"] = now()
-    save_json(review_dir / "state.json", state)
+    update_state(review_dir, "completed" if not remaining else "reviewing")
     print(f"{block['id']} -> {args.status}")
     print(f"剩余未处理块: {', '.join(remaining) if remaining else '无'}")
     return 0
@@ -692,9 +769,12 @@ def cmd_finish(args):
     if p.returncode != 0:
         sys.stderr.write("verify 未通过，review.docx 需要检查\n")
         return 1
-    state["phase"] = "completed"
-    state["updated_at"] = now()
-    save_json(review_dir / "state.json", state)
+    update_state(review_dir, "completed")
+    for c in ledger.get("comments", []):
+        print(
+            f"COMMENT {c['id']} {c.get('block')} [原 {c.get('ref')}] "
+            f"锚点={c.get('anchor')!r} 批注={c.get('text')!r}"
+        )
     bl = blocks.get("blocks", [])
     comp = {
         "comments": len(ledger.get("comments", [])),
@@ -735,8 +815,8 @@ def build_parser():
     p.add_argument("--ref", type=int, help="源单元编号 n（source.json）")
     p.add_argument("--cell", help="表格单元格 行,列（从 1 开始）")
     p.add_argument("--para-id", help="段落 paraId（覆盖自动推断）")
-    p.add_argument("--anchor", required=True, help="批注锚定的原文片段（段落内需唯一）")
-    p.add_argument("--text", required=True, help="批注文案")
+    p.add_argument("--anchor", help="批注锚定的原文片段（段落内需唯一；采纳带 anchor 的建议时可省）")
+    p.add_argument("--text", help="批注文案（采纳建议时可省，用建议文案）")
     p.add_argument("--suggestion", help="采纳的建议编号 S#")
     p.add_argument("--author")
     p.add_argument("--initials")

@@ -30,7 +30,7 @@ $RV init <文档.docx>
 - 输出里带 `EXISTS` 说明已经有 `review-<文件名>/`：问用户「继续上次审阅，还是重新开始？」。续审直接读 `state.json` / `blocks.json` / `source.json` / `comments.json`，从第一个 `status=pending` 的块继续，跳过下面第 2 步。重新开始加 `--restart`（旧目录自动备份成 `review-<文件名>.bak-<时间>`）。
 - 首次执行会创建同目录的 `review-<文件名>/` 和 `<文件名>.review.docx`（原文件的副本），并用 kimi-word 的 `prep.py` 回填 `paraId`、`opc.py` 写回副本，再抽取 `source.json`。
 
-`source.json` 的 `units` 是按原文顺序的源单元，每个带：`n`（源单元编号，引用它）、`paraId`（批注落点）、`kind`（`heading` / `paragraph` / `table`）、`level`、`text`（原文逐字，图片为 `[图片]`、脚注为 `[脚注 N]`）、`section`（所属标题路径）、`footnotes`、`existing_comments`（原文档已有批注，只展示不改）、表格另有 `cells`（每格文本与段落的 `paraId`）。
+`source.json` 的 `units` 是按原文顺序的源单元，每个带：`n`（源单元编号，引用它）、`paraId`（批注落点）、`kind`（`heading` / `paragraph` / `table`）、`level`、`list_level`（列表层级，非列表为 `null`）、`text`（原文逐字，图片为 `[图片]` 或带替代文字的 `[图片：…]`、脚注为 `[脚注 N]`）、`section`（所属标题路径）、`footnotes`、`existing_comments`（原文档已有批注，只展示不改）、表格另有 `cells`（每格文本与段落的 `paraId`）。
 
 ### 2. 分析文档，写中间产物
 
@@ -54,7 +54,7 @@ $RV init <文档.docx>
     }
   ],
   "suggestions": [
-    {"id": "S1", "block": "B1", "ref": 8, "category": "重复", "text": "建议文案", "status": "pending"}
+    {"id": "S1", "block": "B1", "ref": 8, "anchor": "原文里的问题片段", "category": "重复", "text": "建议文案", "status": "pending"}
   ]
 }
 ```
@@ -63,7 +63,7 @@ $RV init <文档.docx>
 |---|---|
 | `unit_refs` | 按推荐阅读顺序排的源单元 `n`。块以小节/自然段为粒度，单块过长按约 800 字拆 |
 | `duplicate_refs` | 文本完全一致或相似度 ≥ 0.8 的重复段落：只在最完整处保留在 `unit_refs`，其他位置放这里并指向那一块；不删原文 |
-| `suggestions` | 全局连续编号 `S1..`，每条挂 `block` + `ref`；类别用 `错别字` / `措辞` / `逻辑` / `重复` / `缺依据` / `术语存疑` |
+| `suggestions` | 全局连续编号 `S1..`，每条挂 `block` + `ref` + `anchor`（问题所在原文片段，段落内唯一）；类别用 `错别字` / `措辞` / `逻辑` / `重复` / `缺依据` / `术语存疑` |
 | `terms` | 只放专业名词、缩写、内部术语；一句话说清，内部知识不确定或涉及时效时才联网查并写 `source` |
 
 ### 3. 发总览，逐块审阅
@@ -97,11 +97,12 @@ $RV render <review_dir> --block B1
 $RV annotate <review_dir> --block B1 --para 2 --anchor "原文里的片段" --text "批注文案"
 ```
 
-- `--para` 是块内展示序号 `[N]`；`--ref` 可改用源单元 `n`；表格用 `--cell 行,列`（从 1 开始）。
-- 意见点到了原文片段就 `--anchor` 那个片段（该段内必须唯一，否则加长）；没点名具体片段就锚到该段开头一小段不重复的原文。
-- 用户说「采纳 S#」：`--anchor` 用建议对应的原文片段，`--text` 用建议文案，并加 `--suggestion S#`；用户直接提意见：`--text` 用用户原话（保留原意）。
-- 指代的段落或片段不明确时先问一句，不要猜。脚本报 anchor 不唯一/不存在时按报错调整锚点重试。
+- `--para` 是块内段落序号 `[N]`；`--ref` 可改用源单元 `n`（批注重复对照里的原文用 `--ref`）；表格用 `--para` 指向表格段，再加 `--cell 行,列`（从 1 开始）。
+- 意见点到了原文片段就 `--anchor` 那个片段（该段内必须唯一；脚本遇到不唯一会自动回退到整段）；没点名具体片段就锚到该段开头一小段不重复的原文。
+- 用户说「采纳 S#」：可省去 `--anchor` / `--text`（默认取该建议的 `anchor` / `text`），并加 `--suggestion S#`；用户直接提意见：`--text` 用用户原话（保留原意）。
+- 指代的段落或片段不明确时先问一句，不要猜。脚本报 anchor 不存在时按报错调整原文片段重试。
 - 块内意见都写完，`$RV set <review_dir> --block B1 --status done`，下一块。同块多条意见就多次 `annotate`。
+- 随时可用 `$RV status <review_dir>` 查看阶段、各状态块数量与未处理块。
 
 ### 4. 收尾
 
@@ -111,7 +112,7 @@ $RV annotate <review_dir> --block B1 --para 2 --anchor "原文里的片段" --te
 $RV finish <review_dir>
 ```
 
-它会用 kimi-word 的 `verify.py` 过门禁并打印 `SUMMARY`。向用户汇报：批注条数、有批注/通过/跳过的块、跳过的块编号，交付 `<文件名>.review.docx` 的路径。还有 `pending` 块且用户没叫停时不要 `finish`。
+它会用 kimi-word 的 `verify.py` 过门禁，逐条打印 `COMMENT`（批注编号、所在块、锚定的原文片段与批注文案）和 `SUMMARY`。向用户汇报：批注条数与位置（所在块 + 锚点）、有批注/通过/跳过的块、跳过的块编号，交付 `<文件名>.review.docx` 的路径。还有 `pending` 块且用户没叫停时不要 `finish`。
 
 ## 约定与边界
 
