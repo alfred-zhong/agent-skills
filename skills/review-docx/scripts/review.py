@@ -4,12 +4,17 @@
 Subcommands:
   init      create review workspace + review.docx copy, extract source.json
   render    print one block from blocks.json + source.json as markdown
-  annotate  write one Word comment into review.docx and record it in comments.json
+  annotate  write one Word comment into review.docx via officecli and record it
   set       update block status (passed / skipped / done)
   status    print progress summary
-  finish    run kimi-word verify gate on review.docx and print summary
+  finish    validate review.docx with officecli and print summary
+
+Docx mutations (comment insertion, run splitting, validation, comment queries)
+go through the officecli CLI. lxml is used to inspect the source document and
+to build the XML fragment used when a comment anchor needs a run split.
 """
 import argparse
+import copy
 import getpass
 import json
 import os
@@ -17,35 +22,51 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
-import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
+
+from lxml import etree
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 
 def w(tag):
     return f"{{{W}}}{tag}"
 
 
-def find_kimi_word(explicit=None):
-    cands = []
-    if explicit:
-        cands.append(Path(explicit).expanduser())
-    env = os.environ.get("KIMI_WORD_SKILL")
-    if env:
-        cands.append(Path(env).expanduser())
-    cands.append(Path.home() / ".kimi-code/plugins/managed/kimi-word/skills/kimi-word")
-    for c in cands:
-        if (c / "scripts/verify/prep.py").is_file():
-            return c.resolve()
-    sys.exit("找不到 kimi-word 技能目录（用 --kimi-word 或环境变量 KIMI_WORD_SKILL 指定）")
+def w14(tag):
+    return f"{{{W14}}}{tag}"
 
 
-def run_py(kimi, script, args):
-    cmd = [sys.executable, str(kimi / "scripts/verify" / script), *args]
+def require_officecli():
+    if shutil.which("officecli") is None:
+        sys.exit(
+            "找不到 officecli（需要用它读写 docx、写批注和校验）；"
+            "安装见 officecli 技能：curl -fsSL https://d.officecli.ai/install.sh | bash"
+        )
+
+
+def oc(file, *args):
+    cmd = ["officecli", args[0], str(file)]
+    cmd.extend(args[1:])
     return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def oc_json(file, *args):
+    p = oc(file, *args, "--json")
+    try:
+        data = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        sys.exit(f"officecli 输出无法解析: {p.stdout[:500]}{p.stderr[:500]}")
+    return p, data
+
+
+def close_file(file):
+    subprocess.run(["officecli", "close", str(file)], capture_output=True, text=True)
 
 
 def load_json(path):
@@ -65,19 +86,31 @@ def now():
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-# ---------------------------------------------------------------- extraction
+# ---------------------------------------------------------------- source reader
+
+
+def read_part(reader, name):
+    try:
+        return reader(name)
+    except KeyError:
+        return None
+
+
+def parse_xml(data):
+    if data is None:
+        return None
+    return etree.fromstring(data)
 
 
 def para_id(p):
-    v = p.get(f"{{{W14}}}paraId")
+    v = p.get(w14("paraId"))
     return v.upper() if v else None
 
 
-def parse_styles(unpacked):
-    path = unpacked / "word/styles.xml"
-    if not path.is_file():
+def parse_styles(read):
+    root = parse_xml(read_part(read, "word/styles.xml"))
+    if root is None:
         return {}
-    root = ET.parse(path).getroot()
     styles = {}
     for st in root.iter(w("style")):
         sid = st.get(w("styleId"))
@@ -87,7 +120,7 @@ def parse_styles(unpacked):
         ppr = st.find(w("pPr"))
         if ppr is not None:
             ol = ppr.find(w("outlineLvl"))
-            if ol is not None and ol.get(w("val"), "9").isdigit():
+            if ol is not None and (ol.get(w("val")) or "9").isdigit():
                 outline = int(ol.get(w("val")))
         styles[sid] = {"name": name, "outline": outline}
     return styles
@@ -102,7 +135,7 @@ def heading_level(p, styles):
         if ps is not None:
             sid = ps.get(w("val"))
         ol = ppr.find(w("outlineLvl"))
-        if ol is not None and ol.get(w("val"), "9").isdigit():
+        if ol is not None and (ol.get(w("val")) or "9").isdigit():
             outline = int(ol.get(w("val")))
     if outline is None and sid in styles:
         outline = styles[sid]["outline"]
@@ -139,7 +172,7 @@ def list_level(p):
     if numpr is None:
         return None
     ilvl = numpr.find(w("ilvl"))
-    if ilvl is not None and ilvl.get(w("val"), "0").isdigit():
+    if ilvl is not None and (ilvl.get(w("val")) or "0").isdigit():
         return int(ilvl.get(w("val")))
     return 0
 
@@ -188,11 +221,10 @@ def para_text(p):
     return "".join(parts), images, footnote_ids
 
 
-def parse_notes(unpacked, part, tag):
-    path = unpacked / "word" / part
-    if not path.is_file():
+def parse_notes(read, part, tag):
+    root = parse_xml(read_part(read, "word/" + part))
+    if root is None:
         return {}
-    root = ET.parse(path).getroot()
     out = {}
     for el in root.iter(w(tag)):
         kind = el.get(w("type")) or ""
@@ -205,11 +237,10 @@ def parse_notes(unpacked, part, tag):
     return out
 
 
-def parse_comments(unpacked):
-    path = unpacked / "word/comments.xml"
-    if not path.is_file():
+def parse_comments(read):
+    root = parse_xml(read_part(read, "word/comments.xml"))
+    if root is None:
         return {}
-    root = ET.parse(path).getroot()
     out = {}
     for c in root.iter(w("comment")):
         cid = c.get(w("id"))
@@ -260,12 +291,14 @@ def md_escape_cell(text):
     return text.strip().replace("|", "\\|").replace("\n", "<br>")
 
 
-def extract_source(unpacked, doc_path, review_docx):
-    doc_root = ET.parse(unpacked / "word/document.xml").getroot()
+def extract_source(read, doc_path, review_docx):
+    doc_root = parse_xml(read_part(read, "word/document.xml"))
+    if doc_root is None:
+        sys.exit("review.docx 里缺少 word/document.xml")
     body = doc_root.find(w("body"))
-    styles = parse_styles(unpacked)
-    comments_map = parse_comments(unpacked)
-    footnotes_map = parse_notes(unpacked, "footnotes.xml", "footnote")
+    styles = parse_styles(read)
+    comments_map = parse_comments(read)
+    footnotes_map = parse_notes(read, "footnotes.xml", "footnote")
     units = []
     stack = []
 
@@ -315,7 +348,12 @@ def extract_source(unpacked, doc_path, review_docx):
                 for p in tc.findall(w("p")):
                     text, imgs, _ = para_text(p)
                     img_total += imgs
-                    paras.append({"text": text, "paraId": para_id(p)})
+                    paras.append(
+                        {
+                            "text": text,
+                            "paraId": para_id(p),
+                        }
+                    )
                 row.append(
                     {
                         "text": "\n".join(x["text"] for x in paras if x["text"].strip()),
@@ -362,6 +400,269 @@ def extract_source(unpacked, doc_path, review_docx):
     }
 
 
+# ---------------------------------------------------------------- officecli helpers
+
+
+def paragraph_path_map(file):
+    _, data = oc_json(file, "query", "paragraph")
+    out = {}
+    for r in data.get("data", {}).get("results", []):
+        fmt = r.get("format") or {}
+        pid = (fmt.get("paraId") or "").upper()
+        if pid:
+            out[pid] = r.get("path")
+    return out
+
+
+def get_paragraph(file, path):
+    p, data = oc_json(file, "get", path, "--depth", "2")
+    results = data.get("data", {}).get("results", [])
+    if not results:
+        sys.exit(f"officecli 找不到段落: {path}")
+    return results[0]
+
+
+def ensure_paraids_via_officecli(file):
+    """Make officecli persist w14:paraId on every paragraph of review.docx.
+
+    officecli assigns paraIds on save; setting mc:Ignorable to its existing
+    value is a harmless write that triggers that assignment.
+    """
+    if shutil.which("officecli") is None:
+        sys.exit("找不到 officecli；review-docx 依赖它读写 docx")
+    p, data = oc_json(file, "raw", "/document")
+    raw = (data.get("data") or "").lstrip("\ufeff")
+    root = etree.fromstring(raw.encode("utf-8"))
+    missing = any(not p.get(w14("paraId")) for p in root.iter(w("p")))
+    if not missing:
+        return
+    ignorable = root.get(
+        "{http://schemas.openxmlformats.org/markup-compatibility/2006}Ignorable"
+    )
+    if ignorable is None:
+        ignorable = "w14"
+    res = oc(
+        file,
+        "raw-set",
+        "/document",
+        "--xpath",
+        "//w:document",
+        "--action",
+        "setattr",
+        "--xml",
+        f"mc:Ignorable={ignorable}",
+    )
+    if res.returncode != 0:
+        sys.exit(f"officecli 回填 paraId 失败: {(res.stdout + res.stderr).strip()}")
+    close_file(file)
+
+
+def run_text(run):
+    return "".join(t.text or "" for t in run.findall(w("t")))
+
+
+def make_text_run(src_run, text):
+    nr = etree.Element(w("r"), nsmap={"w": W, "w14": W14})
+    for k, v in src_run.attrib.items():
+        nr.set(k, v)
+    rpr = src_run.find(w("rPr"))
+    if rpr is not None:
+        nr.append(copy.deepcopy(rpr))
+    t = etree.SubElement(nr, w("t"))
+    t.text = text
+    if text != text.strip(" \t\n\r"):
+        t.set(XML_SPACE, "preserve")
+    return nr
+
+
+def split_run(file, para_id_value, runs, run_idx, prefix, mid, suffix):
+    """Split one text run into prefix/mid/suffix runs via officecli raw-set.
+
+    Returns the expected index (0-based in officecli's run list) of the mid
+    run, or None when the run cannot be split safely.
+    """
+    p, data = oc_json(file, "raw", "/document")
+    raw = (data.get("data") or "").lstrip("\ufeff")
+    root = etree.fromstring(raw.encode("utf-8"))
+    para = None
+    for cand in root.iter(w("p")):
+        v = cand.get(w14("paraId"))
+        if v and v.upper() == para_id_value.upper():
+            para = cand
+            break
+    if para is None:
+        return None
+    direct = [ch for ch in para if ch.tag == w("r")]
+    target_text = runs[run_idx].get("text", "")
+    occurrence = sum(1 for r in runs[:run_idx] if r.get("text", "") == target_text)
+    candidates = []
+    for k, r in enumerate(direct):
+        if r.find(w("commentReference")) is not None:
+            continue
+        if run_text(r) == target_text:
+            candidates.append((k, r))
+    if occurrence >= len(candidates):
+        return None
+    xpath_idx, run = candidates[occurrence]
+    extra = [
+        ch
+        for ch in run
+        if ch.tag not in (w("rPr"), w("t"), w("lastRenderedPageBreak"))
+    ]
+    if extra:
+        return None
+    parts = []
+    for text in (prefix, mid, suffix):
+        if text != "":
+            parts.append(make_text_run(run, text))
+    if not parts:
+        return None
+    xml = "".join(etree.tostring(el, encoding="unicode") for el in parts)
+    xpath = f"//w:p[@w14:paraId='{para_id_value}']/w:r[{xpath_idx + 1}]"
+    res = oc(
+        file,
+        "raw-set",
+        "/document",
+        "--xpath",
+        xpath,
+        "--action",
+        "replace",
+        "--xml",
+        xml,
+    )
+    if res.returncode != 0:
+        return None
+    return run_idx + (1 if prefix else 0)
+
+
+def find_anchor_run(file, para_path, para_id_value, runs, run_idx, anchor, prefix):
+    para = get_paragraph(file, para_path)
+    new_runs = [c for c in para.get("children", []) if c.get("type") == "run"]
+    expected = run_idx + (1 if prefix else 0)
+    if expected < len(new_runs) and new_runs[expected].get("text", "") == anchor:
+        return new_runs[expected].get("path")
+    hits = [r for r in new_runs if r.get("text", "") == anchor]
+    if len(hits) == 1:
+        return hits[0].get("path")
+    return None
+
+
+def write_comment(file, para_path, para_id_value, anchor, text, author, initials):
+    """Add one comment via officecli.
+
+    Anchors to the exact run containing the anchor when possible (splitting
+    the run through officecli raw-set); falls back to paragraph-level anchor.
+    Returns (rc, output, info).
+    """
+    para = get_paragraph(file, para_path)
+    runs = [c for c in para.get("children", []) if c.get("type") == "run"]
+    texts = [r.get("text", "") for r in runs]
+    flat = "".join(texts)
+    used_anchor = anchor
+    note = ""
+    target = para.get("path") or para_path
+
+    if anchor in flat:
+        i = flat.find(anchor)
+        if flat.find(anchor, i + 1) >= 0:
+            return (
+                1,
+                f"anchor matches multiple spots in block: {anchor!r} -- lengthen it with more context",
+                {},
+            )
+        j = i + len(anchor)
+        pos = 0
+        start_idx = end_idx = None
+        start_off = end_off = 0
+        for idx, t in enumerate(texts):
+            if start_idx is None and pos + len(t) > i:
+                start_idx = idx
+                start_off = i - pos
+            if start_idx is not None and pos + len(t) >= j:
+                end_idx = idx
+                end_off = j - pos
+                break
+            pos += len(t)
+        if start_idx is not None and start_idx == end_idx:
+            t = texts[start_idx]
+            if start_off == 0 and end_off == len(t):
+                target = runs[start_idx].get("path") or target
+            else:
+                prefix, mid, suffix = t[:start_off], t[start_off:end_off], t[end_off:]
+                new_idx = split_run(
+                    file, para_id_value, runs, start_idx, prefix, mid, suffix
+                )
+                if new_idx is not None:
+                    run_path = find_anchor_run(
+                        file,
+                        para_path,
+                        para_id_value,
+                        runs,
+                        start_idx,
+                        anchor,
+                        prefix,
+                    )
+                    if run_path:
+                        target = run_path
+                    else:
+                        note = "锚点已拆分但未能定位 run，回退到整段"
+                else:
+                    note = "锚点所在 run 无法拆分，回退到整段"
+        else:
+            note = "锚点跨多个 run，回退到整段"
+    else:
+        note = "锚点在 run 文本中未找到，回退到整段"
+
+    res = subprocess.run(
+        [
+            "officecli",
+            "add",
+            str(file),
+            target,
+            "--type",
+            "comment",
+            "--prop",
+            f"text={text}",
+            "--prop",
+            f"author={author}",
+            "--prop",
+            f"initials={initials}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    out = (res.stdout + res.stderr).strip()
+    if res.returncode != 0:
+        return res.returncode, out, {"note": note}
+    comment_path = None
+    m = re.search(r"Added comment at (/comments/comment\[\d+\])", out)
+    if m:
+        comment_path = m.group(1)
+    comment_id = ""
+    if comment_path:
+        _, data = oc_json(file, "get", comment_path)
+        results = data.get("data", {}).get("results", [])
+        if results:
+            comment_id = str((results[0].get("format") or {}).get("id") or "")
+    if not comment_id:
+        _, data = oc_json(file, "query", "comment")
+        results = data.get("data", {}).get("results", [])
+        hits = [
+            c
+            for c in results
+            if c.get("text") == text
+            and ((c.get("format") or {}).get("author") or "") == author
+        ]
+        if hits:
+            comment_id = str((hits[-1].get("format") or {}).get("id") or "")
+    return 0, out, {
+        "comment_id": comment_id,
+        "anchor": used_anchor,
+        "note": note,
+        "target": target,
+    }
+
+
 # ---------------------------------------------------------------- commands
 
 
@@ -376,10 +677,10 @@ def resolve_review_dir(arg):
 
 
 def cmd_init(args):
+    require_officecli()
     doc = Path(args.docx).expanduser().resolve()
     if not doc.is_file() or doc.suffix.lower() != ".docx":
         sys.exit(f"不是有效的 .docx 文件: {doc}")
-    kimi = find_kimi_word(args.kimi_word)
     stem = doc.stem
     review_dir = (
         Path(args.review_dir).expanduser().resolve()
@@ -405,17 +706,22 @@ def cmd_init(args):
 
     review_dir.mkdir(parents=True)
     shutil.copy2(doc, review_docx)
-    work = review_dir / ".work"
-    p = run_py(kimi, "prep.py", [str(review_docx), "-o", str(work)])
-    if p.returncode != 0:
-        sys.stderr.write(p.stdout + p.stderr)
-        sys.exit("prep.py 失败")
-    p = run_py(kimi, "opc.py", ["pack", str(work / "unpacked"), str(review_docx)])
-    if p.returncode != 0:
-        sys.stderr.write(p.stdout + p.stderr)
-        sys.exit("opc.py pack 失败（回填 paraId 未落盘）")
+    ensure_paraids_via_officecli(review_docx)
+    paths = paragraph_path_map(review_docx)
 
-    source = extract_source(work / "unpacked", doc, review_docx)
+    with zipfile.ZipFile(review_docx) as zf:
+        source = extract_source(zf.read, doc, review_docx)
+    for u in source["units"]:
+        pid = u.get("paraId")
+        if pid:
+            u["path"] = paths.get(pid.upper())
+        for row in u.get("cells", []):
+            for cell in row:
+                for p in cell.get("paragraphs", []):
+                    cpid = p.get("paraId")
+                    if cpid:
+                        p["path"] = paths.get(cpid.upper())
+    close_file(review_docx)
     save_json(review_dir / "source.json", source)
     save_json(
         review_dir / "comments.json",
@@ -554,29 +860,9 @@ def cmd_render(args):
     return 0
 
 
-def run_comment(kimi, review_docx, text, anchor, pid, author, initials, dry_run):
-    cmd = [
-        sys.executable,
-        str(kimi / "scripts/verify/comment.py"),
-        str(review_docx),
-        text,
-        "--anchor",
-        anchor,
-        "--at",
-        f"#{pid}",
-        "--author",
-        author,
-        "--initials",
-        initials,
-    ]
-    if dry_run:
-        cmd.append("--dry-run")
-    return subprocess.run(cmd, capture_output=True, text=True)
-
-
 def cmd_annotate(args):
+    require_officecli()
     review_dir, source, blocks, units, block = load_context(args)
-    kimi = find_kimi_word(args.kimi_word)
     bid = block["id"]
 
     suggestion = None
@@ -613,6 +899,7 @@ def cmd_annotate(args):
         sys.exit(f"源单元 ref={ref} 不存在")
 
     pid = None
+    cell_path = None
     if args.para_id:
         pid = args.para_id.strip().lstrip("#").upper()
     elif args.cell:
@@ -632,6 +919,7 @@ def cmd_annotate(args):
         if not pick:
             sys.exit(f"单元格 {args.cell} 里没有带 paraId 的段落")
         pid = pick["paraId"]
+        cell_path = pick.get("path")
     else:
         pid = unit.get("paraId")
         if not pid:
@@ -649,35 +937,67 @@ def cmd_annotate(args):
         sys.exit(f"审阅副本不存在: {review_docx}")
     author = args.author or os.environ.get("REVIEW_AUTHOR") or getpass.getuser()
     initials = args.initials or (author[:1].upper() if author else "R")
-    p = run_comment(kimi, review_docx, text, anchor, pid, author, initials, args.dry_run)
-    used_anchor = anchor
-    out = (p.stdout + p.stderr).strip()
+
+    paths = paragraph_path_map(review_docx)
+    para_path = paths.get(pid.upper()) or cell_path
+    if not para_path:
+        sys.exit(f"officecli 找不到段落 paraId={pid} 对应的路径")
+
+    target_file = review_docx
+    backup = None
+    if args.dry_run:
+        tmp = Path(tempfile.mkdtemp(prefix="review-dry-"))
+        target_file = tmp / review_docx.name
+        shutil.copy2(review_docx, target_file)
+    else:
+        fd, backup_name = tempfile.mkstemp(prefix=".review-bak-", dir=review_docx.parent)
+        os.close(fd)
+        shutil.copy2(review_docx, backup_name)
+        backup = Path(backup_name)
+
+    rc, out, info = write_comment(
+        target_file, para_path, pid, anchor, text, author, initials
+    )
+    used_anchor = info.get("anchor", anchor)
     if (
-        p.returncode != 0
+        rc != 0
         and "matches multiple spots" in out
         and candidates[0] != anchor
     ):
         retry_anchor = candidates[0]
-        p = run_comment(
-            kimi, review_docx, text, retry_anchor, pid, author, initials, args.dry_run
+        rc, out, info = write_comment(
+            target_file, para_path, pid, retry_anchor, text, author, initials
         )
-        if p.returncode == 0:
-            used_anchor = retry_anchor
+        if rc == 0:
+            used_anchor = info.get("anchor", retry_anchor)
             print(f"锚点 {anchor!r} 在段落内不唯一，已回退到整段")
-        out = (p.stdout + p.stderr).strip()
-    print(out)
-    if p.returncode != 0:
+    close_file(target_file)
+
+    if args.dry_run:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if rc != 0:
+        if backup:
+            close_file(review_docx)
+            os.replace(backup, review_docx)
+        print(out)
         return 1
+    if backup:
+        backup.unlink(missing_ok=True)
+
+    if info.get("note"):
+        print(info["note"])
+    word_comment_id = info.get("comment_id") or ""
+    suffix = " (dry-run)" if args.dry_run else ""
+    print(f"comment c{word_comment_id} added{suffix}, anchored to {used_anchor!r}")
     if args.dry_run:
         return 0
-    m = re.search(r"comment (c\d+) added", p.stdout)
-    word_comment_id = m.group(1) if m else ""
+
     ledger = load_json(review_dir / "comments.json")
     ledger_id = f"C{len(ledger.get('comments', [])) + 1}"
     ledger.setdefault("comments", []).append(
         {
             "id": ledger_id,
-            "comment_ref": word_comment_id,
+            "comment_ref": f"c{word_comment_id}",
             "block": bid,
             "ref": ref,
             "para_id": pid,
@@ -693,7 +1013,7 @@ def cmd_annotate(args):
         suggestion["status"] = "adopted"
         save_json(review_dir / "blocks.json", blocks)
     update_state(review_dir, "reviewing")
-    print(f"{ledger_id} 已写入批注并记录（comment {word_comment_id or '?'}）")
+    print(f"{ledger_id} 已写入批注并记录（comment c{word_comment_id}）")
     return 0
 
 
@@ -752,23 +1072,43 @@ def cmd_status(args):
 
 
 def cmd_finish(args):
+    require_officecli()
     review_dir = resolve_review_dir(args.review_dir)
     state = load_json(review_dir / "state.json")
     ledger = load_json(review_dir / "comments.json")
     blocks = load_blocks(review_dir)
-    kimi = find_kimi_word(args.kimi_word)
     review_docx = Path(state["review_docx"])
-    baseline = review_dir / ".work/baseline.docx"
-    verify_args = [str(review_docx)]
-    if baseline.is_file():
-        verify_args += ["--baseline", str(baseline)]
-    p = run_py(kimi, "verify.py", verify_args)
-    out = (p.stdout + p.stderr).strip()
+    if not review_docx.is_file():
+        sys.exit(f"审阅副本不存在: {review_docx}")
+
+    res = oc(review_docx, "validate")
+    out = (res.stdout + res.stderr).strip()
     if out:
-        print(out[-2000:])
-    if p.returncode != 0:
-        sys.stderr.write("verify 未通过，review.docx 需要检查\n")
+        print(out)
+    close_file(review_docx)
+    if res.returncode != 0:
+        sys.stderr.write("officecli validate 未通过，review.docx 需要检查\n")
         return 1
+
+    _, data = oc_json(review_docx, "query", "comment")
+    file_comments = data.get("data", {}).get("results", [])
+    by_id = {
+        str((c.get("format") or {}).get("id") or ""): c for c in file_comments
+    }
+    missing = [
+        c
+        for c in ledger.get("comments", [])
+        if (c.get("comment_ref") or "").lstrip("c") not in by_id
+    ]
+    close_file(review_docx)
+    if missing:
+        sys.stderr.write(
+            "批注台账与 review.docx 不一致，缺少: "
+            + ", ".join(c["id"] for c in missing)
+            + "\n"
+        )
+        return 1
+
     update_state(review_dir, "completed")
     for c in ledger.get("comments", []):
         print(
@@ -800,7 +1140,6 @@ def build_parser():
     p.add_argument("docx")
     p.add_argument("--review-dir")
     p.add_argument("--restart", action="store_true", help="备份旧目录并重新开始")
-    p.add_argument("--kimi-word")
     p.set_defaults(func=cmd_init)
 
     p = sub.add_parser("render", help="打印某个块的展示 Markdown")
@@ -820,7 +1159,6 @@ def build_parser():
     p.add_argument("--suggestion", help="采纳的建议编号 S#")
     p.add_argument("--author")
     p.add_argument("--initials")
-    p.add_argument("--kimi-word")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_annotate)
 
@@ -834,9 +1172,8 @@ def build_parser():
     p.add_argument("review_dir")
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("finish", help="跑 verify 并汇总结果")
+    p = sub.add_parser("finish", help="用 officecli 校验 review.docx 并汇总结果")
     p.add_argument("review_dir")
-    p.add_argument("--kimi-word")
     p.set_defaults(func=cmd_finish)
     return ap
 

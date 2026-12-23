@@ -13,7 +13,7 @@ description: |
 
 把 `.docx` 拆成**源单元**，按逻辑主题重排成**块**逐块呈现原文，块下给**建议**和**术语解释**；用户确认后把批注写进 `<原名>.review.docx`。原文件不改，正文不改写。
 
-全部命令在技能目录下用 conda 环境 `docxcheck` 执行（它带了 `lxml`，写批注和校验依赖它），依赖已安装的 `kimi-word` 插件脚本：
+全部命令在技能目录下用 conda 环境 `docxcheck` 执行（带 `lxml`，用于解析源文档和必要时切分 run）；docx 的批注写入、run 拆分与收尾校验走已安装的 `officecli`（`officecli --version` 确认可用，缺失按 `officecli` 技能安装）：
 
 ```bash
 RV="conda run -n docxcheck python <skill_dir>/scripts/review.py"
@@ -28,7 +28,7 @@ $RV init <文档.docx>
 ```
 
 - 输出里带 `EXISTS` 说明已经有 `review-<文件名>/`：问用户「继续上次审阅，还是重新开始？」。续审直接读 `state.json` / `blocks.json` / `source.json` / `comments.json`，从第一个 `status=pending` 的块继续，跳过下面第 2 步。重新开始加 `--restart`（旧目录自动备份成 `review-<文件名>.bak-<时间>`）。
-- 首次执行会创建同目录的 `review-<文件名>/` 和 `<文件名>.review.docx`（原文件的副本），并用 kimi-word 的 `prep.py` 回填 `paraId`、`opc.py` 写回副本，再抽取 `source.json`。
+- 首次执行会创建同目录的 `review-<文件名>/` 和 `<文件名>.review.docx`（原文件的副本），用 officecli 回填 `paraId`，再抽取 `source.json`。
 
 `source.json` 的 `units` 是按原文顺序的源单元，每个带：`n`（源单元编号，引用它）、`paraId`（批注落点）、`kind`（`heading` / `paragraph` / `table`）、`level`、`list_level`（列表层级，非列表为 `null`）、`text`（原文逐字，图片为 `[图片]` 或带替代文字的 `[图片：…]`、脚注为 `[脚注 N]`）、`section`（所属标题路径）、`footnotes`、`existing_comments`（原文档已有批注，只展示不改）、表格另有 `cells`（每格文本与段落的 `paraId`）。
 
@@ -115,7 +115,7 @@ $RV annotate <review_dir> --block B1 --para 2 --anchor "原文里的片段" --te
 ```
 
 - `--para` 是块内段落序号 `[N]`；`--ref` 可改用源单元 `n`（批注重复对照里的原文用 `--ref`）；表格用 `--para` 指向表格段，再加 `--cell 行,列`（从 1 开始）。
-- 意见点到了原文片段就 `--anchor` 那个片段（该段内必须唯一；脚本遇到不唯一会自动回退到整段）；没点名具体片段就锚到该段开头一小段不重复的原文。
+- 意见点到了原文片段就 `--anchor` 那个片段（该段内必须唯一；脚本遇到不唯一会自动回退到整段）；没点名具体片段就锚到该段开头一小段不重复的原文。锚点优先落在原文片段所在的 Word run（必要时用 officecli 拆分 run 精确定位）；锚点跨多个 run 或所在 run 无法拆分时会回退到整段，并打印提示。
 - 用户说「采纳 S#」：可省去 `--anchor` / `--text`（默认取该建议的 `anchor` / `text`），并加 `--suggestion S#`；用户直接提意见：`--text` 用用户原话（保留原意）。
 - 指代的段落或片段不明确时先问一句，不要猜。脚本报 anchor 不存在时按报错调整原文片段重试。
 - 块内意见都写完，`$RV set <review_dir> --block B1 --status done`，下一块。同块多条意见就多次 `annotate`。
@@ -129,14 +129,14 @@ $RV annotate <review_dir> --block B1 --para 2 --anchor "原文里的片段" --te
 $RV finish <review_dir>
 ```
 
-它会用 kimi-word 的 `verify.py` 过门禁，逐条打印 `COMMENT`（批注编号、所在块、锚定的原文片段与批注文案）和 `SUMMARY`。向用户汇报：批注条数与位置（所在块 + 锚点）、有批注/通过/跳过的块、跳过的块编号，交付 `<文件名>.review.docx` 的路径。还有 `pending` 块且用户没叫停时不要 `finish`。
+它会用 `officecli validate` 过门禁，并核对批注台账与 review 副本里的批注是否一致，逐条打印 `COMMENT`（批注编号、所在块、锚定的原文片段与批注文案）和 `SUMMARY`。向用户汇报：批注条数与位置（所在块 + 锚点）、有批注/通过/跳过的块、跳过的块编号，交付 `<文件名>.review.docx` 的路径。还有 `pending` 块且用户没叫停时不要 `finish`。
 
 ## 约定与边界
 
 - 快捷回复只适用于块审阅确认（`init` 等其它提问照常询问），且按整条回复完全匹配判定，不做包含式匹配。
-- 只处理 `.docx`；原文件保持不动，只在 `<文件名>.review.docx` 里加批注，不改正文。用户明确要求改正文时，按 `kimi-word` 的修订模式单独处理。
+- 只处理 `.docx`；原文件保持不动，只在 `<文件名>.review.docx` 里加批注，不改正文。用户明确要求改正文时，用 `officecli` 单独处理修订/正文修改。
 - 呈现的原文逐字来自 `source.json`，不润色、不合并改写；重复段落只做提示。
 - 批注作者取当前系统用户名（`REVIEW_AUTHOR` 环境变量可覆盖），首字母作缩写。
 - 原文档已有的批注只在块里展示作为参考，不修改、不解决。
 - 进度实时落盘：每块状态写 `blocks.json`，每条批注写 `comments.json`，阶段写 `state.json`。断点续审靠 `review-<文件名>/state.json` 自动识别。
-- 文件一览：`source.json`（源单元）、`blocks.json`（重排与建议）、`analysis.md`（总览）、`comments.json`（批注台账）、`state.json`（阶段）、`.work/`（kimi-word 工作副本，勿手改）。
+- 文件一览：`source.json`（源单元）、`blocks.json`（重排与建议）、`analysis.md`（总览）、`comments.json`（批注台账）、`state.json`（阶段）。
