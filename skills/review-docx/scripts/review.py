@@ -14,10 +14,12 @@ go through the officecli CLI. lxml is used to inspect the source document and
 to build the XML fragment used when a comment anchor needs a run split.
 """
 import argparse
+import base64
 import copy
 import getpass
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -31,6 +33,8 @@ from lxml import etree
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 
@@ -161,7 +165,26 @@ def drawing_alt(el):
                 if val:
                     return val
             break
+    for ch in el.iter():
+        local = ch.tag.rsplit("}", 1)[-1]
+        if local in ("shape", "imagedata"):
+            val = (ch.get("alt") or "").strip()
+            if val:
+                return val
     return ""
+
+
+def media_ref(el):
+    rid = None
+    for ch in el.iter():
+        local = ch.tag.rsplit("}", 1)[-1]
+        if local == "blip":
+            rid = ch.get(f"{{{R}}}embed")
+        elif local == "imagedata":
+            rid = ch.get(f"{{{R}}}id")
+        if rid:
+            break
+    return rid, drawing_alt(el)
 
 
 def list_level(p):
@@ -181,6 +204,7 @@ def para_text(p):
     parts = []
     images = 0
     footnote_ids = []
+    media = []
 
     def walk(el):
         nonlocal images
@@ -192,9 +216,20 @@ def para_text(p):
                 parts.append("\t")
             elif t in (w("br"), w("cr")):
                 parts.append("\n")
+            elif t == f"{{{MC}}}AlternateContent":
+                branch = None
+                for cand in ch:
+                    if cand.tag == f"{{{MC}}}Choice":
+                        branch = cand
+                        break
+                if branch is None:
+                    branch = ch.find(f"{{{MC}}}Fallback")
+                if branch is not None:
+                    walk(branch)
             elif t in (w("drawing"), w("pict")):
                 images += 1
-                alt = drawing_alt(ch)
+                rid, alt = media_ref(ch)
+                media.append({"rId": rid, "alt": alt})
                 parts.append(f"[图片：{alt}]" if alt else "[图片]")
             elif t == w("footnoteReference"):
                 fid = ch.get(w("id")) or ""
@@ -218,7 +253,7 @@ def para_text(p):
                 walk(ch)
 
     walk(p)
-    return "".join(parts), images, footnote_ids
+    return "".join(parts), images, footnote_ids, media
 
 
 def parse_notes(read, part, tag):
@@ -303,7 +338,7 @@ def extract_source(read, doc_path, review_docx):
     stack = []
 
     def add_paragraph(p):
-        text, images, fns = para_text(p)
+        text, images, fns, media = para_text(p)
         existing = para_comments(p, comments_map)
         if not text.strip() and images == 0 and not existing:
             return
@@ -333,6 +368,7 @@ def extract_source(read, doc_path, review_docx):
                 "text": text,
                 "section": section,
                 "images": images,
+                "media": media,
                 "footnotes": notes,
                 "existing_comments": existing,
             }
@@ -341,13 +377,15 @@ def extract_source(read, doc_path, review_docx):
     def add_table(tbl):
         rows = []
         img_total = 0
+        media_total = []
         for tr in tbl.findall(w("tr")):
             row = []
             for tc in tr.findall(w("tc")):
                 paras = []
                 for p in tc.findall(w("p")):
-                    text, imgs, _ = para_text(p)
+                    text, imgs, _, media = para_text(p)
                     img_total += imgs
+                    media_total.extend(media)
                     paras.append(
                         {
                             "text": text,
@@ -382,6 +420,7 @@ def extract_source(read, doc_path, review_docx):
                 "section": [t for _, t in stack],
                 "cells": rows,
                 "images": img_total,
+                "media": media_total,
                 "footnotes": [],
                 "existing_comments": [],
             }
@@ -398,6 +437,134 @@ def extract_source(read, doc_path, review_docx):
         "generated_at": now(),
         "units": units,
     }
+
+
+DISPLAY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif"}
+CONVERT_EXTS = {".emf", ".wmf", ".tif", ".tiff"}
+
+
+def image_rels(read):
+    root = parse_xml(read_part(read, "word/_rels/document.xml.rels"))
+    out = {}
+    if root is None:
+        return out
+    for rel in root:
+        if (rel.get("Type") or "").endswith("/image") and rel.get("Target"):
+            if (rel.get("TargetMode") or "").lower() == "external":
+                continue
+            out[rel.get("Id")] = rel.get("Target")
+    return out
+
+
+def media_zip_path(target):
+    t = target.replace("\\", "/")
+    if t.startswith("/"):
+        return posixpath.normpath(t.lstrip("/"))
+    return posixpath.normpath(posixpath.join("word", t))
+
+
+def html_body_images(docx_file):
+    from lxml import html as lxml_html
+
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "view.html"
+        p = oc(docx_file, "view", "html", "-o", str(out))
+        if p.returncode != 0 or not out.is_file():
+            msg = (p.stderr or p.stdout or "").strip().splitlines()
+            return [], f"officecli view html 失败：{msg[0] if msg else '未知错误'}"
+        doc = lxml_html.fromstring(out.read_text(encoding="utf-8"))
+    imgs = []
+    for img in doc.xpath("//img"):
+        src = img.get("src") or ""
+        m = re.match(r"data:image/([A-Za-z0-9+.-]+);base64,(.*)", src, re.S)
+        if not m:
+            continue
+        path = None
+        anc = img
+        while anc is not None:
+            path = anc.get("data-path")
+            if path:
+                break
+            anc = anc.getparent()
+        if not (path or "").startswith("/body"):
+            continue
+        ext = m.group(1).lower()
+        ext = {"jpeg": "jpg", "svg+xml": "svg", "x-emf": "emf", "x-wmf": "wmf"}.get(
+            ext, ext
+        )
+        try:
+            data = base64.b64decode(m.group(2))
+        except Exception:
+            continue
+        imgs.append({"ext": ext, "data": data})
+    return imgs, None
+
+
+def materialize_images(read, review_dir, source, review_docx):
+    targets = image_rels(read)
+    image_dir = review_dir / "images"
+    warnings = []
+    resolved = {}
+    all_media = [m for u in source["units"] for m in u.get("media", [])]
+    pending = []
+
+    for m in all_media:
+        rid = m.get("rId")
+        if not rid or rid in resolved:
+            continue
+        target = targets.get(rid)
+        if not target:
+            resolved[rid] = None
+            continue
+        ext = Path(target).suffix.lower()
+        if ext in CONVERT_EXTS:
+            pending.append(m)
+            continue
+        zpath = media_zip_path(target)
+        try:
+            data = read(zpath)
+        except KeyError:
+            warnings.append(f"{zpath} 不在文档包内")
+            resolved[rid] = None
+            continue
+        name = posixpath.basename(zpath)
+        if ext in DISPLAY_EXTS:
+            image_dir.mkdir(parents=True, exist_ok=True)
+            out = image_dir / name
+            if not out.exists():
+                out.write_bytes(data)
+            resolved[rid] = f"images/{name}"
+        else:
+            warnings.append(f"{name} 格式（{ext}）无法直接显示")
+
+    if pending:
+        if shutil.which("officecli") is None:
+            warnings.append("矢量图（EMF/WMF）需要 render，未找到 officecli")
+        else:
+            body_imgs, err = html_body_images(review_docx)
+            if err:
+                warnings.append(err)
+            elif len(body_imgs) != len(all_media):
+                warnings.append(
+                    f"officecli 渲染图数（{len(body_imgs)}）与文档图片数（{len(all_media)}）不一致，跳过矢量图转换"
+                )
+            else:
+                for m, img in zip(all_media, body_imgs):
+                    rid = m.get("rId")
+                    if not rid or rid in resolved:
+                        continue
+                    zpath = media_zip_path(targets.get(rid) or "")
+                    image_dir.mkdir(parents=True, exist_ok=True)
+                    out = image_dir / f"{Path(zpath).stem}.{img['ext']}"
+                    if not out.exists():
+                        out.write_bytes(img["data"])
+                    resolved[rid] = f"images/{out.name}"
+
+    for m in all_media:
+        rel = resolved.get(m.get("rId"))
+        if rel:
+            m["path"] = rel
+    return warnings
 
 
 # ---------------------------------------------------------------- officecli helpers
@@ -711,6 +878,7 @@ def cmd_init(args):
 
     with zipfile.ZipFile(review_docx) as zf:
         source = extract_source(zf.read, doc, review_docx)
+        image_warnings = materialize_images(zf.read, review_dir, source, review_docx)
     for u in source["units"]:
         pid = u.get("paraId")
         if pid:
@@ -741,9 +909,13 @@ def cmd_init(args):
     units = source["units"]
     headings = [u for u in units if u["kind"] == "heading"]
     tables = [u for u in units if u["kind"] == "table"]
+    media = [m for u in units for m in u.get("media", [])]
     print(f"REVIEW_DIR {review_dir}")
     print(f"REVIEW_DOCX {review_docx}")
     print(f"UNITS {len(units)} (headings={len(headings)}, tables={len(tables)})")
+    print(f"IMAGES {sum(1 for m in media if m.get('path'))}/{len(media)}")
+    for msg in image_warnings:
+        print(f"WARN 图片：{msg}")
     print("OUTLINE")
     for u in headings:
         indent = "  " * max(0, (u["level"] or 1) - 1)
@@ -796,6 +968,28 @@ def unit_paragraphs(unit):
     return []
 
 
+IMAGE_PLACEHOLDER_RE = re.compile(r"\[图片(?:：[^\]]*)?\]")
+IMAGE_ONLY_RE = re.compile(r"\s*(?:\[图片(?:：[^\]]*)?\]\s*)+")
+
+
+def md_alt(text):
+    return text.replace("[", "\\[").replace("]", "\\]")
+
+
+def render_media_text(text, unit, review_dir):
+    entries = iter(unit.get("media", []))
+
+    def repl(m):
+        entry = next(entries, None)
+        if not entry or not entry.get("path"):
+            return m.group(0)
+        alt = entry.get("alt") or "图片"
+        path = (review_dir / entry["path"]).resolve()
+        return f"![{md_alt(alt)}](<{path}>)"
+
+    return IMAGE_PLACEHOLDER_RE.sub(repl, text)
+
+
 def cmd_render(args):
     review_dir, source, blocks, units, block = load_context(args)
     bid = block["id"]
@@ -810,11 +1004,17 @@ def cmd_render(args):
         if unit["kind"] == "table":
             lines.append(f"**[{label}]** （表格）")
             lines.append("")
-            lines.append(unit["text"])
+            lines.append(render_media_text(unit["text"], unit, review_dir))
         else:
             level = unit.get("list_level")
             prefix = "  " * level + "- " if level is not None else ""
-            lines.append(f"**[{label}]** {prefix}{unit['text']}")
+            text = render_media_text(unit["text"], unit, review_dir)
+            if unit.get("images") and IMAGE_ONLY_RE.fullmatch(unit["text"]):
+                lines.append(f"**[{label}]**{(' ' + prefix.rstrip()) if prefix else ''}")
+                lines.append("")
+                lines.append(text.strip())
+            else:
+                lines.append(f"**[{label}]** {prefix}{text}")
         for fn in unit.get("footnotes", []):
             lines.append(f"（脚注 {fn['id']}：{fn['text']}）")
         for c in unit.get("existing_comments", []):

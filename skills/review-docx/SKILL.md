@@ -28,9 +28,9 @@ $RV init <文档.docx>
 ```
 
 - 输出里带 `EXISTS` 说明已经有 `review-<文件名>/`：问用户「继续上次审阅，还是重新开始？」。续审直接读 `state.json` / `blocks.json` / `source.json` / `comments.json`，从第一个 `status=pending` 的块继续，跳过下面第 2 步。重新开始加 `--restart`（旧目录自动备份成 `review-<文件名>.bak-<时间>`）。
-- 首次执行会创建同目录的 `review-<文件名>/` 和 `<文件名>.review.docx`（原文件的副本），用 officecli 回填 `paraId`，再抽取 `source.json`。
+- 首次执行会创建同目录的 `review-<文件名>/` 和 `<文件名>.review.docx`（原文件的副本），用 officecli 回填 `paraId`，再抽取 `source.json`，并把文档里的图片落到 `review-<文件名>/images/`（PNG/JPEG 等直接抽取；EMF/WMF 等用 `officecli view html` 渲染后取图，转换失败的图片保留占位符并在输出里打 `WARN`）。
 
-`source.json` 的 `units` 是按原文顺序的源单元，每个带：`n`（源单元编号，引用它）、`paraId`（批注落点）、`kind`（`heading` / `paragraph` / `table`）、`level`、`list_level`（列表层级，非列表为 `null`）、`text`（原文逐字，图片为 `[图片]` 或带替代文字的 `[图片：…]`、脚注为 `[脚注 N]`）、`section`（所属标题路径）、`footnotes`、`existing_comments`（原文档已有批注，只展示不改）、表格另有 `cells`（每格文本与段落的 `paraId`）。
+`source.json` 的 `units` 是按原文顺序的源单元，每个带：`n`（源单元编号，引用它）、`paraId`（批注落点）、`kind`（`heading` / `paragraph` / `table`）、`level`、`list_level`（列表层级，非列表为 `null`）、`text`（原文逐字，图片位置记作 `[图片]` 或带替代文字的 `[图片：…]`、脚注为 `[脚注 N]`）、`media`（与 `text` 里的图片占位符按顺序对应的图片，含 `alt` 与 `path`，`path` 指向 `review-<文件名>/images/` 下的文件）、`section`（所属标题路径）、`footnotes`、`existing_comments`（原文档已有批注，只展示不改）、表格另有 `cells`（每格文本与段落的 `paraId`）。
 
 ### 2. 分析文档，写中间产物
 
@@ -80,6 +80,8 @@ $RV render <review_dir> --block B1
 - 跳过：回复 跳过 / skip / s / 2
 - 暂停：回复 暂停 / pause / p / 3
 - 也可以直接说意见或「采纳 S#」
+
+`render` 会直接把图片替换成指向 `review-<文件名>/images/…` 的 Markdown 图片，聊天里按原样发出即可显示。
 
 块后用 `AskUserQuestion` 确认（`header` 用 `审阅确认`，问题文案里标出对应快捷回复，如 `B1 怎么处理？（好/OK 下一块，跳过/s 跳过，暂停/p 暂停）`），选项：
 
@@ -139,4 +141,4 @@ $RV finish <review_dir>
 - 批注作者取当前系统用户名（`REVIEW_AUTHOR` 环境变量可覆盖），首字母作缩写。
 - 原文档已有的批注只在块里展示作为参考，不修改、不解决。
 - 进度实时落盘：每块状态写 `blocks.json`，每条批注写 `comments.json`，阶段写 `state.json`。断点续审靠 `review-<文件名>/state.json` 自动识别。
-- 文件一览：`source.json`（源单元）、`blocks.json`（重排与建议）、`analysis.md`（总览）、`comments.json`（批注台账）、`state.json`（阶段）。
+- 文件一览：`source.json`（源单元）、`blocks.json`（重排与建议）、`analysis.md`（总览）、`comments.json`（批注台账）、`state.json`（阶段）、`images/`（抽取的图片）。
