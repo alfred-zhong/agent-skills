@@ -44,6 +44,7 @@ npx skills remove route-cp
 ## 仓库约定
 
 - 技能放在 `skills/<name>/`，这是 CLI 的标准发现路径（也支持 `skills/<category>/<name>/`）。**不要**放到仓库根目录，那样只能靠兜底的递归搜索。
+- `.claude-plugin/plugin.json` 声明了技能包名（`alfred-zhong-skills`）和全部技能目录，`npx skills list` 靠它把这些技能归到 `Alfred Zhong Skills` 分组；**新增技能要同步往 `skills` 数组加一行 `./skills/<name>`**，漏加的技能会落到 `General`。
 - `SKILL.md` 的 frontmatter 写 `name` + `description`（模型可见，决定何时自动触发），description 里列触发分支和触发词。
 - 能落成脚本的逻辑一律落成脚本放 `scripts/`，`SKILL.md` 只写步骤、判据和边界，参数细节交给 `--help`。
 - 脚本只依赖标准库；需要额外依赖时在 SKILL.md 里写明。
